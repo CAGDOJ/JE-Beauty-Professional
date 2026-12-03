@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import {sql,auth,authCall,manager} from './runtime.mjs';
+globalThis.__testEnv.ADMIN_SETUP_TOKEN_HASH=await auth.digest('expense-setup');globalThis.__testEnv.ADMIN_SETUP_EXPIRES=String(Date.now()+60000);
+const setup=await authCall({action:'setup',token:'expense-setup',username:'gerente',password:'expense-test-password'});
+async function call(body){const r=await manager.POST(new Request('https://test.local/api/manager',{method:'POST',headers:{origin:'https://test.local','content-type':'application/json',cookie:setup.cookie},body:JSON.stringify(body)}));return {status:r.status,body:await r.json()}}
+const expense={action:'movement',requestId:crypto.randomUUID(),kind:'expense',amount:3000,payment:'Pix',description:'Sacolas e embalagens · 100 sacolas'};
+assert.equal((await call(expense)).status,200);assert.equal((await call(expense)).status,200,'repeat does not duplicate expense');assert.equal(sql.prepare('SELECT COUNT(*) n FROM movements').get().n,1);
+assert.equal((await call({...expense,amount:4000})).status,400,'same request cannot change amount');
+assert.equal((await call({action:'open',amount:10000})).status,200);
+const withdrawal={action:'movement',requestId:crypto.randomUUID(),kind:'withdrawal',amount:2500,payment:'Dinheiro',description:'Gerente · retirada para uso pessoal'};
+assert.equal((await call(withdrawal)).status,200);assert.equal((await call(withdrawal)).status,200);
+let cash=sql.prepare("SELECT SUM(amount) n FROM movements WHERE payment='Dinheiro'").get().n;assert.equal(cash,7500);
+const bags={...expense,requestId:crypto.randomUUID(),amount:1500,payment:'Dinheiro'};assert.equal((await call(bags)).status,200);
+assert.equal(sql.prepare("SELECT SUM(amount) n FROM movements WHERE payment='Dinheiro'").get().n,6000);
+assert.equal(sql.prepare("SELECT -SUM(amount) n FROM movements WHERE kind='expense'").get().n,4500,'withdrawals do not become expenses');
+assert.equal((await call({...withdrawal,requestId:crypto.randomUUID(),amount:6001})).status,400,'withdrawal cannot overdraw cash');
+assert.equal(sql.prepare("SELECT SUM(amount) n FROM movements WHERE payment='Dinheiro'").get().n,6000);
+assert.equal((await call({action:'close',amount:6000})).status,200);
+assert.equal((await call(withdrawal)).status,200,'retry is safe even after closing');
+assert.equal((await call({...withdrawal,requestId:crypto.randomUUID()})).status,400,'new cash withdrawal requires drawer');
+assert.equal((await call({...expense,requestId:crypto.randomUUID(),amount:500,payment:'Crédito',description:'Taxas de cartão'})).status,200);
+assert.equal(sql.prepare("SELECT SUM(amount) n FROM movements WHERE payment='Dinheiro'").get().n,6000,'card expense does not change drawer');
+console.log('Passed: bag expenses, withdrawals, cash balance, Pix/card separation, overdraft prevention, closed drawer and duplicate-request protection.');

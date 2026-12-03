@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import {sql,auth,authCall,manager,loadModule,authModule} from './runtime.mjs';
+const orders=await import(loadModule('app/api/orders/route.ts',{"'../../manager-auth'":JSON.stringify(authModule)}));
+globalThis.__testEnv.ADMIN_SETUP_TOKEN_HASH=await auth.digest('setup-test');globalThis.__testEnv.ADMIN_SETUP_EXPIRES=String(Date.now()+60000);
+const setup=await authCall({action:'setup',token:'setup-test',username:'gerente',password:'test-password-long'});
+async function admin(body){const r=await manager.POST(new Request('https://test.local/api/manager',{method:'POST',headers:{origin:'https://test.local','content-type':'application/json',cookie:setup.cookie},body:JSON.stringify(body)}));return {status:r.status,body:await r.json()}}
+async function submit(body,headers={}){const r=await orders.POST(new Request('https://test.local/api/orders',{method:'POST',headers:{origin:'https://cagdoj.github.io','content-type':'application/json','cf-connecting-ip':'192.0.2.1',...headers},body:JSON.stringify(body)}));return {status:r.status,headers:r.headers,body:await r.json()}}
+assert.equal((await admin({action:'product',product:{name:'Produto de teste',category:'Teste',price:1000,cost:400,stock:10,active:true}})).status,200);
+const p=sql.prepare('SELECT * FROM products').get();
+const draft=()=>({requestId:crypto.randomUUID(),customer:'Cliente teste',phone:'(91) 99999-0000',fulfillment:'Retirada',note:'',payment:'Pix',items:[{id:p.id,qty:2,price:1000}]});
+const first=draft(),res=await submit(first);assert.equal(res.status,201);assert.equal(res.headers.get('access-control-allow-origin'),'https://cagdoj.github.io');assert.equal(res.body.total,2000);
+assert.equal(sql.prepare('SELECT stock FROM products').get().stock,10,'pending does not reserve stock');assert.equal(sql.prepare('SELECT COUNT(*) n FROM sales').get().n,0,'pending is not a sale');
+assert.equal((await submit(first)).status,200,'retry returns existing order');assert.equal(sql.prepare('SELECT COUNT(*) n FROM orders').get().n,1);assert.equal((await submit({...first,customer:'Other'})).status,409);
+assert.equal((await submit(draft(),{origin:'https://evil.test'})).status,403);
+assert.equal((await submit({...draft(),items:[{id:p.id,qty:1,price:1}]})).status,409,'cannot change price');
+assert.equal((await submit({...draft(),items:[{id:p.id,qty:20,price:1000}]})).status,409);
+assert.equal((await submit({...draft(),phone:'123'})).status,400);
+assert.equal((await submit({...draft(),items:[{id:p.id,qty:1,price:1000},{id:p.id,qty:1,price:1000}]})).status,400);
+assert.equal((await manager.GET(new Request('https://test.local/api/manager'))).status,403,'customer data remains private');
+assert.equal(orders.OPTIONS(new Request('https://test.local/api/orders',{method:'OPTIONS',headers:{origin:'https://cagdoj.github.io'}})).status,204);
+assert.equal((await admin({action:'confirm_order',id:first.requestId,payment:'Dinheiro'})).status,400,'cash requires drawer');
+assert.equal(sql.prepare('SELECT status FROM orders WHERE id=?').get(first.requestId).status,'pending');
+assert.equal((await admin({action:'complete_order',id:first.requestId})).status,400,'cannot deliver unpaid order');
+// Keep the quoted product price even if the catalog price changes later.
+sql.prepare('UPDATE products SET price=1200 WHERE id=?').run(p.id);
+assert.equal((await admin({action:'confirm_order',id:first.requestId,payment:'Pix'})).status,200);
+assert.equal(sql.prepare('SELECT total FROM sales WHERE id=?').get(first.requestId).total,2000);
+assert.equal(sql.prepare('SELECT stock FROM products').get().stock,8);
+assert.equal((await admin({action:'confirm_order',id:first.requestId,payment:'Pix'})).status,200);
+assert.equal(sql.prepare('SELECT COUNT(*) n FROM sales').get().n,1);assert.equal(sql.prepare("SELECT COUNT(*) n FROM movements WHERE kind='sale'").get().n,1,'no double receipt');
+assert.equal((await admin({action:'cancel_order',id:first.requestId})).status,400,'confirmed order must use refund');
+assert.equal((await admin({action:'complete_order',id:first.requestId})).status,200);assert.equal((await admin({action:'complete_order',id:first.requestId})).status,200);
+assert.equal(sql.prepare('SELECT stock FROM products').get().stock,8,'delivery does not decrement again');
+assert.equal((await admin({action:'cancel',id:first.requestId})).status,200);
+assert.equal(sql.prepare('SELECT stock FROM products').get().stock,10);assert.equal(sql.prepare('SELECT status FROM orders WHERE id=?').get(first.requestId).status,'cancelled');
+assert.equal((await admin({action:'confirm_order',id:first.requestId,payment:'Pix'})).status,400);
+assert.equal((await admin({action:'cancel',id:first.requestId})).status,400);
+sql.prepare('UPDATE products SET price=1000 WHERE id=?').run(p.id);
+const second=draft();assert.equal((await submit(second)).status,201);assert.equal((await admin({action:'cancel_order',id:second.requestId})).status,200);assert.equal((await admin({action:'cancel_order',id:second.requestId})).status,200);assert.equal(sql.prepare('SELECT stock FROM products').get().stock,10);
+const third=draft();assert.equal((await submit(third)).status,201);
+// Simulate stock consumed by another sale between the read and the atomic commit.
+const original=globalThis.__testEnv.DB.batch;let race=true;globalThis.__testEnv.DB.batch=async statements=>{if(race){race=false;sql.prepare('UPDATE products SET stock=1 WHERE id=?').run(p.id)}return original(statements)};
+assert.equal((await admin({action:'confirm_order',id:third.requestId,payment:'Pix'})).status,400);
+globalThis.__testEnv.DB.batch=original;
+assert.equal(sql.prepare('SELECT status FROM orders WHERE id=?').get(third.requestId).status,'pending');assert.equal(sql.prepare('SELECT COUNT(*) n FROM sales WHERE id=?').get(third.requestId).n,0,'failed stock check rolls back sale');
+sql.prepare('UPDATE products SET stock=10 WHERE id=?').run(p.id);
+assert.equal((await admin({action:'open',amount:0})).status,200);assert.equal((await admin({action:'confirm_order',id:third.requestId,payment:'Dinheiro'})).status,200);
+assert.equal(sql.prepare("SELECT SUM(amount) n FROM movements WHERE payment='Dinheiro'").get().n,2000,'cash receipt recorded');
+const rateIp={'cf-connecting-ip':'192.0.2.22'};for(let i=0;i<10;i++)assert.equal((await submit(draft(),rateIp)).status,201);assert.equal((await submit(draft(),rateIp)).status,429);
+console.log('Passed: order capture, private customer data, authoritative pricing, idempotency, atomic conversion to sale, stock race rollback, cash receipt, delivery, refunds and rate limiting.');
