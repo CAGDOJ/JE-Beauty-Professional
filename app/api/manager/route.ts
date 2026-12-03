@@ -28,6 +28,19 @@ async function post(req:Request){const actor=await authorize(req);if(!actor)retu
   if(o.status!==source)throw Error(source==='pending'?'Para estornar uma venda confirmada, use o histórico de vendas.':'Confirme a venda antes de marcar como entregue.');
   const result=await db().prepare('UPDATE orders SET status=?,updated=? WHERE id=? AND status=?').bind(target,time,o.id,source).run();if(!result.meta.changes)throw Error('O pedido mudou. Atualize a lista.');return json({ok:true});
  }
+ if(b.action==='import_products'){
+  if(!Array.isArray(b.products)||!b.products.length||b.products.length>25)throw Error('Envie de 1 a 25 produtos por lote.');
+  const seen=new Set<string>(),statements:any[]=[];
+  for(const p of b.products){
+   const pid=str(p.id,36),name=str(p.name,150),category=str(p.category,80)||'Geral';
+   if(!/^[a-f0-9-]{36}$/i.test(pid)||seen.has(pid))throw Error('Identificação repetida ou inválida no arquivo.');seen.add(pid);
+   if(!name)throw Error('Todo produto precisa ter nome.');
+   const price=integer(p.price),cost=integer(p.cost),stock=integer(p.stock,0,1000000),specifications=str(p.specifications,4000);
+   statements.push(db().prepare('INSERT INTO products(id,name,category,description,price,cost,stock,image,photos,specifications,active,created) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM products WHERE id=?)').bind(pid,name,category,str(p.description,2000),price,cost,stock,'','[]',specifications,1,time,pid));
+   statements.push(db().prepare("INSERT INTO stock_events(id,created,product_id,delta,reason,actor) SELECT ?,?,?,?,?,? WHERE changes()=1").bind(id(),time,pid,stock,'Importação da planilha de estoque',actor));
+  }
+  await db().batch(statements);return json({ok:true,received:b.products.length});
+ }
  if(b.action==='product'){const p=b.product;const pid=p.id||id();const name=str(p.name,150),category=str(p.category,80)||'Geral';if(!name)throw Error('Informe o nome do produto.');const price=integer(p.price),cost=integer(p.cost),stock=integer(p.stock,0,1000000);const old=await db().prepare('SELECT * FROM products WHERE id=?').bind(pid).first<any>();
  let photos=p.photos===undefined?JSON.parse(old?.photos||'[]'):p.photos;
  if(typeof photos==='string'){try{photos=JSON.parse(photos)}catch{throw Error('Lista de fotos inválida.')}}
