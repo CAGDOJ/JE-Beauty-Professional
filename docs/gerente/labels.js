@@ -1317,7 +1317,98 @@ function qrSvg(id) {
   svg.append(bg,path);
   return svg;
 }
-let dialog, sheet;
+// Vector PDF, generated locally. The QR payload is identical to the stock reader.
+const mm = value => value * 72 / 25.4;
+const num = value => Number(value.toFixed(3)).toString();
+const cp1252 = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ';
+const cp1252Bytes = [128,130,131,132,133,134,135,136,137,138,139,140,142,145,146,147,148,149,150,151,152,153,154,155,156,158,159];
+function pdfHex(text) {
+  return Array.from(String(text).normalize('NFC'), ch=>{
+    const n=ch.codePointAt(0), i=cp1252.indexOf(ch);
+    return (n>=32&&n<=255?n:i>=0?cp1252Bytes[i]:63).toString(16).padStart(2,'0');
+  }).join('');
+}
+function pdfText(text,x,y,size,bold=false){
+  return 'BT /'+(bold?'F2':'F1')+' '+num(size)+' Tf 1 0 0 1 '+num(x)+' '+num(y)+' Tm <'+pdfHex(text)+'> Tj ET\n';
+}
+function approximateWidth(text,size) {
+  return Array.from(String(text)).reduce((sum,ch)=>sum+(/[ilI1.,:;!'| ]/.test(ch)?0.28:/[MW@%]/.test(ch)?0.89:/[A-ZÀ-Þ]/.test(ch)?0.69:0.56),0)*size;
+}
+function wrapName(text, width, size) {
+  const lines=[]; let line='';
+  for(const word of String(text).trim().split(/\s+/)){
+    const combined=line?line+' '+word:word;
+    if(approximateWidth(combined,size)<=width){line=combined;continue;}
+    if(line){lines.push(line);line='';}
+    for(const ch of word) {
+      if(line&&approximateWidth(line+ch,size)>width){lines.push(line);line='';}
+      line+=ch;
+    }
+  }
+  if(line)lines.push(line);
+  return lines;
+}
+function labelContent(product,qr,x,top) {
+  const width=mm(63),height=mm(34),bottom=top-height;
+  let out='1 1 1 rg '+num(x)+' '+num(bottom)+' '+num(width)+' '+num(height)+' re f\n0.65 G 0.35 w '+num(x)+' '+num(bottom)+' '+num(width)+' '+num(height)+' re S\n0 g\n';
+  const side=mm(25),step=side/(qr.moduleCount+8),ox=x+mm(2),oy=bottom+(height-side)/2;
+  // Combine adjacent dark modules into horizontal runs to keep the file small.
+  for(let y=0;y<qr.moduleCount;y++) {
+    for(let start=0;start<qr.moduleCount;){
+      if(!qr.modules[y][start]){start++;continue;}
+      let end=start+1;while(end<qr.moduleCount&&qr.modules[y][end])end++;
+      out+=num(ox+(start+4)*step)+' '+num(oy+(qr.moduleCount+3-y)*step)+' '+num((end-start)*step)+' '+num(step)+' re\n';
+      start=end;
+    }
+  }
+  out+='f\n';
+  const tx=x+mm(29),textWidth=width-mm(31);
+  let font=8,lines=wrapName(product.name,textWidth,font);
+  while(lines.length>4&&font>6){font-=0.5;lines=wrapName(product.name,textWidth,font);}
+  if(lines.length>4){lines=lines.slice(0,4);let last=lines[3];while(last&&approximateWidth(last+'…',font)>textWidth)last=last.slice(0,-1);lines[3]=last+'…';}
+  out+=pdfText('Sempre Bella',tx,top-mm(6),8,true);
+  lines.forEach((line,i)=>{out+=pdfText(line,tx,top-mm(11)-i*(font+1),font);});
+  out+=pdfText(money(product.price),tx,bottom+mm(8),10,true);
+  out+=pdfText(String(product.id).slice(0,8),tx,bottom+mm(3.8),7);
+  return out;
+}
+function pdfBytes(products,copies) {
+  if(!products.length||!Number.isInteger(copies)||copies<1||products.length*copies>300)throw Error('Quantidade inválida.');
+  const pageWidth=mm(210),pageHeight=mm(297),labelWidth=mm(63),labelHeight=mm(34),gap=mm(1.5);
+  const marginX=(pageWidth-3*labelWidth-2*gap)/2,marginY=(pageHeight-8*labelHeight-7*gap)/2;
+  const streams=[];let page='',index=0;
+  for(const product of products){
+    const qr=new QRCode(-1,level.M);qr.addData('SB:'+String(product.id));qr.make();
+    for(let copy=0;copy<copies;copy++){
+      const slot=index%24;
+      if(slot===0&&index>0){streams.push(page);page='';}
+      const col=slot%3,row=Math.floor(slot/3);
+      page+=labelContent(product,qr,marginX+col*(labelWidth+gap),pageHeight-marginY-row*(labelHeight+gap));
+      index++;
+    }
+  }
+  if(page)streams.push(page);
+  const objects=['','<< /Type /Catalog /Pages 2 0 R >>','',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
+  const kids=[];
+  for(const stream of streams){
+    const pageId=objects.length,contentId=pageId+1;
+    kids.push(pageId+' 0 R');
+    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+num(pageWidth)+' '+num(pageHeight)+'] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents '+contentId+' 0 R >>');
+    objects.push('<< /Length '+stream.length+' >>\nstream\n'+stream+'endstream');
+  }
+  objects[2]='<< /Type /Pages /Count '+kids.length+' /Kids ['+kids.join(' ')+'] >>';
+  let pdf='%PDF-1.4\n';const offsets=[0];
+  for(let i=1;i<objects.length;i++){offsets.push(pdf.length);pdf+=i+' 0 obj\n'+objects[i]+'\nendobj\n';}
+  const xref=pdf.length;
+  pdf+='xref\n0 '+objects.length+'\n0000000000 65535 f \n';
+  for(let i=1;i<objects.length;i++)pdf+=String(offsets[i]).padStart(10,'0')+' 00000 n \n';
+  pdf+='trailer\n<< /Size '+objects.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
+  return Uint8Array.from(pdf,ch=>ch.charCodeAt(0));
+}
+
+let dialog;
 function makeLabel(product) {
   const label = el('div','sb-qr-label');
   const info = el('div','sb-qr-info');
@@ -1325,17 +1416,11 @@ function makeLabel(product) {
   label.append(qrSvg(String(product.id)),info);
   return label;
 }
-function resetPrint() {
-  document.body.classList.remove('sb-qr-printing');
-  if(sheet) sheet.replaceChildren();
-}
-window.addEventListener('afterprint',resetPrint);
 function open(products) {
   const list = Array.from(new Map(products.filter(p=>p && p.id).map(p=>[String(p.id),p])).values());
   if(!list.length) return;
   if(dialog && dialog.open) dialog.close();
   if(dialog) dialog.remove();
-  resetPrint();
   dialog=el('dialog','sb-qr-dialog');
   dialog.setAttribute('aria-labelledby','sb-qr-title');
   const top=el('div','sb-qr-top');
@@ -1355,35 +1440,75 @@ function open(products) {
   const count=el('p','sb-qr-count');
   const print=el('button','sb-qr-print','Imprimir etiquetas');
   print.type='button';
+  const download=el('button','sb-qr-download','Baixar PDF');
+  download.type='button';
   const cancel=el('button','sb-qr-cancel','Cancelar');
   cancel.type='button'; cancel.onclick=()=>dialog.close();
+  const feedback=el('div','sb-qr-feedback');
+  feedback.setAttribute('role','status');
+  const instructions=el('p','sb-qr-instructions','No celular, escolha Imprimir no menu de compartilhamento.');
+  const ready=el('div','sb-qr-ready');
+  ready.hidden=true;
+  const openPdf=el('a','sb-qr-pdf-link','Abrir PDF');
+  openPdf.target='_blank';openPdf.rel='noopener noreferrer';
+  const savePdf=el('a','sb-qr-pdf-link','Salvar PDF');
+  ready.append(openPdf,savePdf);
+  let prepared=null;
+  function release(){
+    // Keep an opened PDF available while the device's print/share sheet is active.
+    if(prepared){const old=prepared.url;setTimeout(()=>URL.revokeObjectURL(old),300000);prepared=null;}
+  }
   function update() {
     const n=Number(qty.value), total=n*list.length;
     const valid=Number.isInteger(n)&&n>=1&&total<=300;
-    count.textContent=valid?total+' etiqueta(s) • Papel A4':'Escolha uma quantidade entre 1 e '+qty.max+' (máximo de 300 etiquetas por impressão).';
-    print.disabled=!valid;
+    count.textContent=valid?total+' etiqueta(s) · Papel A4':'Escolha uma quantidade entre 1 e '+qty.max+' (máximo de 300 etiquetas por impressão).';
+    print.disabled=download.disabled=!valid;
+    release();ready.hidden=true;feedback.textContent='';
+  }
+  function prepare(){
+    const n=Number(qty.value);
+    if(!Number.isInteger(n)||n<1||n*list.length>300)return null;
+    if(prepared&&prepared.n===n)return prepared;
+    release();
+    const bytes=pdfBytes(list,n);
+    const filename=list.length===1?'etiqueta-'+String(list[0].id).slice(0,8).replace(/[^a-z0-9-]/gi,'')+'.pdf':'etiquetas-sempre-bella.pdf';
+    const blob=new Blob([bytes],{type:'application/pdf'});
+    const url=URL.createObjectURL(blob);
+    prepared={n,blob,url,filename};
+    openPdf.href=url;savePdf.href=url;savePdf.download=filename;ready.hidden=false;
+    feedback.textContent='PDF pronto para imprimir.';
+    return prepared;
   }
   qty.addEventListener('input',update);
   print.onclick=()=>{
-    const n=Number(qty.value);
-    if(!Number.isInteger(n)||n<1||n*list.length>300) return;
-    resetPrint();
-    if(!sheet){sheet=el('div','sb-qr-sheet');sheet.id='sb-qr-sheet';document.body.append(sheet);}
-    const fragment=document.createDocumentFragment();
-    for(const product of list) {
-      const label=makeLabel(product);
-      for(let i=0;i<n;i++) fragment.append(label.cloneNode(true));
-    }
-    sheet.append(fragment);
-    document.body.classList.add('sb-qr-printing');
-    window.print();
+    try {
+      const doc=prepare();if(!doc)return;
+      // iPhone/iPad: use the native share sheet rather than printing an open dialog.
+      let file=null;
+      if(typeof File==='function')file=new File([doc.blob],doc.filename,{type:'application/pdf'});
+      let canShare=false;
+      try{canShare=!!file&&typeof navigator.share==='function'&&typeof navigator.canShare==='function'&&navigator.canShare({files:[file]});}catch{}
+      if(canShare){
+        feedback.textContent='No compartilhamento, selecione Imprimir.';
+        navigator.share({files:[file],title:'Etiquetas Sempre Bella'}).catch(err=>{
+          if(err.name!=='AbortError')feedback.textContent='Não foi possível abrir o compartilhamento. Toque em Abrir PDF.';
+        });
+      }else{
+        window.open(doc.url,'_blank','noopener,noreferrer');
+        feedback.textContent='Use a opção Imprimir do PDF. Se não abrir, toque em Abrir PDF abaixo.';
+      }
+    } catch(err){feedback.textContent='Não foi possível gerar o PDF. Tente novamente.';console.error(err);}
+  };
+  download.onclick=()=>{
+    try{const doc=prepare();if(doc)savePdf.click();}
+    catch(err){feedback.textContent='Não foi possível gerar o PDF. Tente novamente.';console.error(err);}
   };
   const actions=el('div','sb-qr-actions');
-  actions.append(cancel,print);
-  dialog.append(top,description,preview,label,count,actions);
+  actions.append(cancel,download,print);
+  dialog.append(top,description,preview,label,count,instructions,actions,feedback,ready);
   document.body.append(dialog);
   const currentDialog=dialog;
-  currentDialog.addEventListener('close',()=>{currentDialog.remove();if(dialog===currentDialog)dialog=null;});
+  currentDialog.addEventListener('close',()=>{release();currentDialog.remove();if(dialog===currentDialog)dialog=null;});
   update();
   dialog.showModal();
 }

@@ -60,3 +60,29 @@
 .sb-products-panel .sb-product-text{min-width:0;display:block;overflow-wrap:anywhere;line-height:1.35}
 .sb-products-panel .sb-product-text small{display:block;color:#8b7580;font-weight:400;font-size:10px;margin-top:4px}
 @media(max-width:760px){.sb-products-panel .sb-product-cell{min-width:0}.sb-products-panel .sb-product-thumb{width:54px;height:54px;flex-basis:54px}.sb-products-panel .sb-product-text{flex:1}}
+/* Compact manager navigation, independent of the storefront. */
+.shell .sidebar .logo{box-sizing:border-box}
+.shell .sidebar button,.shell .sidebar a{min-width:0}
+@media(max-width:650px){
+  .shell .sidebar{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;align-items:stretch;padding:12px 12px 14px;background:linear-gradient(155deg,#684256,#382631)}
+  .shell .sidebar .logo{grid-row:1;grid-column:1/3;display:flex;align-items:center;gap:9px;width:auto;margin:0 0 5px;padding:0}
+  .shell .sidebar .original-logo{width:54px;flex:0 0 54px;border-radius:8px;overflow:hidden}
+  .shell .sidebar .original-logo img{display:block;width:100%;height:auto}
+  .shell .sidebar .logo small{font-size:11px;letter-spacing:1.2px;line-height:1.2;text-align:left;width:auto;margin:0}
+  .shell .sidebar>button,.shell .sidebar>a{box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:4px;min-height:42px;padding:7px 4px;margin:0;font:600 11.5px/1.2 system-ui,sans-serif;text-align:center;white-space:normal;text-decoration:none;color:#f5e8ef;border-radius:8px;background:#ffffff0d;overflow-wrap:normal}
+  .shell .sidebar>button.active{color:#fff;background:#96657a;box-shadow:inset 0 -3px #e6b6c2}
+  .shell .sidebar>.logo~a:nth-child(10){grid-row:1;grid-column:3;align-self:center;background:transparent;font-size:11px;color:#f5e8ef}
+  .shell .sidebar>.logo~button:nth-child(11){grid-row:1;grid-column:4;align-self:center;justify-self:end;min-width:52px;min-height:38px;background:#ffffff17;font-size:11px}
+  .shell .sidebar .order-count{flex:0 0 auto;margin:0;padding:2px 5px;font-size:10px;line-height:1.1}
+}
+.sb-qr-dialog .sb-qr-instructions{font-size:12px;color:#725763;margin:0 0 13px}
+.sb-qr-dialog .sb-qr-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sb-qr-dialog .sb-qr-actions .sb-qr-print{grid-row:1;grid-column:1/-1;min-height:46px}
+.sb-qr-dialog .sb-qr-cancel,.sb-qr-dialog .sb-qr-download{min-height:42px;padding:10px}
+.sb-qr-dialog .sb-qr-download{background:#f4e5eb;color:#633a50}
+.sb-qr-dialog .sb-qr-download:disabled{opacity:.5;cursor:not-allowed}
+.sb-qr-feedback{font-size:12px;color:#654057;margin-top:9px}
+.sb-qr-feedback:empty{display:none}
+.sb-qr-ready{display:flex;gap:12px;flex-wrap:wrap;margin-top:5px}
+.sb-qr-ready[hidden]{display:none}
+.sb-qr-pdf-link{font-weight:650;color:#804b66;padding:7px 0;font-size:13px;text-decoration:underline}
